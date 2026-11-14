@@ -1,0 +1,10 @@
+[Unit]
+Description=Load RPMsg char and ctrl drivers
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/m7ctl modules
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
