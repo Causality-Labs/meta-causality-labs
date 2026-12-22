@@ -70,29 +70,52 @@ static int __init pantilt_init(void)
 	int ret;
 	struct device *dev;
 
+	/*
+	 * Ask the kernel for a free device number (major + minor).
+	 * The major number identifies this driver; the minor number
+	 * identifies the device. We ask for 1 device, starting at minor 0.
+	 */
 	ret = alloc_chrdev_region(&pantilt_devt, 0, 1, PANTILT_MOUNT);
 	if (ret < 0) {
 		pr_err(PANTILT_MOUNT ": alloc_chrdev_region failed: %d\n", ret);
 		return ret;
 	}
 
+	/*
+	 * Fill in the cdev with our table of functions (open, read,
+	 * write, ...). Nothing is visible to the system yet.
+	 */
 	cdev_init(&pantilt_cdev, &pantilt_fops);
 
+	/*
+	 * Link the cdev to our device number. From here on, opening a
+	 * file with this number calls our functions.
+	 */
 	ret = cdev_add(&pantilt_cdev, pantilt_devt, 1);
 	if (ret) {
 		pr_err(PANTILT_MOUNT ": cdev_add failed: %d\n", ret);
 		goto err_region;
 	}
 
+	/*
+	 * Create a device class (a category for our device).
+	 * It shows up as /sys/class/pantilt_mount/.
+	 */
 	pantilt_class = class_create(PANTILT_MOUNT);
-	if (IS_ERR(pantilt_class)){
+	if (IS_ERR(pantilt_class)) {
 		ret = PTR_ERR(pantilt_class);
+		pr_err(PANTILT_MOUNT ": class_create failed: %d\n", ret);
 		goto err_cdev;
 	}
 
+	/*
+	 * Register our device in that class. This tells udev/mdev about
+	 * it, and they create /dev/pantilt_mount for us automatically.
+	 */
 	dev = device_create(pantilt_class, NULL, pantilt_devt, NULL, PANTILT_MOUNT);
 	if (IS_ERR(dev)) {
 		ret = PTR_ERR(dev);
+		pr_err(PANTILT_MOUNT ": device_create failed: %d\n", ret);
 		goto err_class;
 	}
 
