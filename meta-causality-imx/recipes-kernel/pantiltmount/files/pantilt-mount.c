@@ -4,10 +4,12 @@
 #include <linux/fs.h>
 #include <linux/cdev.h>
 #include <linux/poll.h>
+#include <linux/device.h>
 
 #define PANTILT_MOUNT "pantilt_mount"
 static dev_t pantilt_devt; // Major, Minor number struct
 static struct cdev pantilt_cdev; // character device structure.
+static struct class *pantilt_class;
 
 static int pantilt_open(struct inode *inode, struct file *filp)
 {
@@ -66,6 +68,7 @@ static const struct file_operations pantilt_fops = {
 static int __init pantilt_init(void)
 {
 	int ret;
+	struct device *dev;
 
 	ret = alloc_chrdev_region(&pantilt_devt, 0, 1, PANTILT_MOUNT);
 	if (ret < 0) {
@@ -74,10 +77,23 @@ static int __init pantilt_init(void)
 	}
 
 	cdev_init(&pantilt_cdev, &pantilt_fops);
+
 	ret = cdev_add(&pantilt_cdev, pantilt_devt, 1);
 	if (ret) {
 		pr_err(PANTILT_MOUNT ": cdev_add failed: %d\n", ret);
 		goto err_region;
+	}
+
+	pantilt_class = class_create(PANTILT_MOUNT);
+	if (IS_ERR(pantilt_class)){
+		ret = PTR_ERR(pantilt_class);
+		goto err_cdev;
+	}
+
+	dev = device_create(pantilt_class, NULL, pantilt_devt, NULL, PANTILT_MOUNT);
+	if (IS_ERR(dev)) {
+		ret = PTR_ERR(dev);
+		goto err_class;
 	}
 
 	pr_info(PANTILT_MOUNT ": hello world\n");
@@ -85,6 +101,10 @@ static int __init pantilt_init(void)
 
 	return 0;
 
+err_class:
+	class_destroy(pantilt_class);
+err_cdev:
+	cdev_del(&pantilt_cdev);
 err_region:
 	unregister_chrdev_region(pantilt_devt, 1);
 	return ret;
@@ -92,6 +112,8 @@ err_region:
 
 static void __exit pantilt_exit(void)
 {
+	device_destroy(pantilt_class, pantilt_devt);
+	class_destroy(pantilt_class);
 	cdev_del(&pantilt_cdev);
 	unregister_chrdev_region(pantilt_devt, 1);
 	pr_info(PANTILT_MOUNT ": goodbye world\n");
