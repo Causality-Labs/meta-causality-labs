@@ -6,14 +6,14 @@
 #include <linux/poll.h>
 #include <linux/device.h>
 #include <linux/uaccess.h>
+#include <linux/kfifo.h>
 
 #define PANTILT_MOUNT "pantilt-mount"
 #define PANTILT_BUF_SIZE 256
 
 struct pantilt_dev {
 	struct cdev cdev; 
-	char buf[PANTILT_BUF_SIZE];
-	size_t len;
+	DECLARE_KFIFO(fifo, char, PANTILT_BUF_SIZE);
 };
 
 static dev_t pantilt_devt;
@@ -51,15 +51,14 @@ static long pantilt_compat_ioctl(struct file *filp, unsigned int cmd, unsigned l
 static ssize_t pantilt_read(struct file *filp, char __user *buf, size_t count, loff_t *ppos)
 {
 	struct pantilt_dev *dev = filp->private_data;
+	unsigned int bytes_read = 0;
 
-	count = min_t(size_t, count, dev->len);
-
-	if (copy_to_user(buf, dev->buf, count))
+	if (kfifo_to_user(&dev->fifo, buf, count, &bytes_read))
 		return -EFAULT;
 
-	pr_info(PANTILT_MOUNT "read %zu bytes\n", count);
+	pr_info(PANTILT_MOUNT ": read %zu bytes\n", bytes_read);
 
-	return count;
+	return bytes_read;
 }
 
 static __poll_t pantilt_poll(struct file *filp, struct poll_table_struct *wait)
@@ -71,16 +70,16 @@ static __poll_t pantilt_poll(struct file *filp, struct poll_table_struct *wait)
 static ssize_t pantilt_write(struct file *filp, const char __user *buf, size_t count, loff_t *ppos)
 {
 	struct pantilt_dev *dev = filp->private_data;
+	unsigned int bytes_written;
 
-	count = min_t(size_t, count, PANTILT_BUF_SIZE);
-
-	if (copy_from_user(dev->buf, buf, count))
+	if (kfifo_from_user(&dev->fifo, buf, count, &bytes_written))
 		return -EFAULT;
 
-	dev->len = count;
-	pr_info(PANTILT_MOUNT "wrote %zu bytes\n", count);
+	if (bytes_written == 0)
+		return -ENOSPC;          /* fifo is full */
 
-	return count;
+	pr_info(PANTILT_MOUNT ": wrote %u bytes\n", bytes_written);
+	return bytes_written;
 }
 
 
@@ -105,6 +104,8 @@ static int __init pantilt_init(void)
 		pr_err(PANTILT_MOUNT ": alloc_chrdev_region failed: %d\n", ret);
 		return ret;
 	}
+
+	INIT_KFIFO(pantilt.fifo);
 
 	cdev_init(&pantilt.cdev, &pantilt_fops);
 
