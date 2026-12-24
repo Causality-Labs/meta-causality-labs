@@ -6,15 +6,13 @@ LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/GPL-2.0-only;md5=801f80980d171d
 inherit module
 
 SRC_URI = " \
-    file://Makefile \
-    file://pantilt-mount.c \
+    file://kernel/Makefile \
+    file://kernel/pantilt-mount.c \
 "
 
-S = "${WORKDIR}"
+# The driver builds from the kernel/ folder.
+S = "${WORKDIR}/kernel"
 
 # module.bbclass packages pantilt-mount.ko as kernel-module-pantilt-mount;
 # let images pull it in by either name.
 RPROVIDES:${PN} += "kernel-module-pantilt-mount"
-
-# Uncomment to load the module at boot (writes /etc/modules-load.d/).
-# KERNEL_MODULE_AUTOLOAD += "pantilt-mount"

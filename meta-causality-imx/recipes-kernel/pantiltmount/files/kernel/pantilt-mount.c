@@ -7,12 +7,17 @@
 #include <linux/device.h>
 #include <linux/uaccess.h>
 #include <linux/kfifo.h>
+#include <linux/mutex.h>
+#include <linux/wait.h>
 
 #define PANTILT_MOUNT "pantilt-mount"
 #define PANTILT_BUF_SIZE 256
 
 struct pantilt_dev {
-	struct cdev cdev; 
+	struct cdev cdev;
+	struct mutex lock;
+	wait_queue_head_t readq;
+	wait_queue_head_t writeq;
 	DECLARE_KFIFO(fifo, char, PANTILT_BUF_SIZE);
 };
 
@@ -52,13 +57,79 @@ static ssize_t pantilt_read(struct file *filp, char __user *buf, size_t count, l
 {
 	struct pantilt_dev *dev = filp->private_data;
 	unsigned int bytes_read = 0;
+	int ret;
 
-	if (kfifo_to_user(&dev->fifo, buf, count, &bytes_read))
+	if (mutex_lock_interruptible(&dev->lock))
+		return -ERESTARTSYS;
+
+	// Only enter this while loop, if there is no data in the fifo
+	while (kfifo_is_empty(&dev->fifo)) {
+		/* Release the lock so a writer can get in and add data. */
+		mutex_unlock(&dev->lock);
+
+		/* Caller asked not to wait: tell them to try again later. */
+		if (filp->f_flags & O_NONBLOCK)
+			return -EAGAIN;
+
+		/* Sleep until a writer adds data. Ctrl+C wakes us and aborts. */
+		if (wait_event_interruptible(dev->readq, !kfifo_is_empty(&dev->fifo)))
+			return -ERESTARTSYS;
+
+		/* Woken up: take the lock again, then loop to re-check the fifo. */
+		if (mutex_lock_interruptible(&dev->lock))
+			return -ERESTARTSYS;
+	}
+
+	ret = kfifo_to_user(&dev->fifo, buf, count, &bytes_read);
+
+	mutex_unlock(&dev->lock);
+
+	if (ret)
 		return -EFAULT;
 
-	pr_info(PANTILT_MOUNT ": read %zu bytes\n", bytes_read);
+	wake_up_interruptible(&dev->writeq);
 
+	pr_info(PANTILT_MOUNT ": read %u bytes\n", bytes_read);
 	return bytes_read;
+}
+
+static ssize_t pantilt_write(struct file *filp, const char __user *buf, size_t count, loff_t *ppos)
+{
+	struct pantilt_dev *dev = filp->private_data;
+	unsigned int bytes_written = 0;
+	int ret;
+
+	if (mutex_lock_interruptible(&dev->lock))
+		return -ERESTARTSYS;
+
+	while (kfifo_is_full(&dev->fifo)) {
+		/* Release the lock so a reader can get in and make space. */
+		mutex_unlock(&dev->lock);
+
+		/* Caller asked not to wait: tell them to try again later. */
+		if (filp->f_flags & O_NONBLOCK)
+			return -EAGAIN;
+
+		/* Sleep until a reader makes space. Ctrl+C wakes us and aborts. */
+		if (wait_event_interruptible(dev->writeq, !kfifo_is_full(&dev->fifo)))
+			return -ERESTARTSYS;
+
+		/* Woken up: take the lock again, then loop to re-check the fifo. */
+		if (mutex_lock_interruptible(&dev->lock))
+			return -ERESTARTSYS;
+	}
+
+	ret = kfifo_from_user(&dev->fifo, buf, count, &bytes_written);
+
+	mutex_unlock(&dev->lock);
+
+	if (ret)
+		return -EFAULT;
+
+	wake_up_interruptible(&dev->readq);
+
+	pr_info(PANTILT_MOUNT ": wrote %u bytes\n", bytes_written);
+	return bytes_written;
 }
 
 static __poll_t pantilt_poll(struct file *filp, struct poll_table_struct *wait)
@@ -66,22 +137,6 @@ static __poll_t pantilt_poll(struct file *filp, struct poll_table_struct *wait)
 	pr_info(PANTILT_MOUNT ": poll\n");
 	return 0;
 }
-
-static ssize_t pantilt_write(struct file *filp, const char __user *buf, size_t count, loff_t *ppos)
-{
-	struct pantilt_dev *dev = filp->private_data;
-	unsigned int bytes_written;
-
-	if (kfifo_from_user(&dev->fifo, buf, count, &bytes_written))
-		return -EFAULT;
-
-	if (bytes_written == 0)
-		return -ENOSPC;          /* fifo is full */
-
-	pr_info(PANTILT_MOUNT ": wrote %u bytes\n", bytes_written);
-	return bytes_written;
-}
-
 
 static const struct file_operations pantilt_fops = {
 	.owner = THIS_MODULE,
@@ -105,6 +160,9 @@ static int __init pantilt_init(void)
 		return ret;
 	}
 
+	mutex_init(&pantilt.lock);
+	init_waitqueue_head(&pantilt.readq);
+	init_waitqueue_head(&pantilt.writeq);
 	INIT_KFIFO(pantilt.fifo);
 
 	cdev_init(&pantilt.cdev, &pantilt_fops);
